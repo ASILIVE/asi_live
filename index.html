@@ -218,11 +218,25 @@
     </div>
     <div class="field">
       <label>BASE URL (OpenAI-compatible)</label>
-      <input id="s-base" placeholder="https://api.openai.com/v1">
+      <input id="s-base" placeholder="https://api.openai.com/v1" list="base-list">
+      <datalist id="base-list">
+        <option value="https://api.asi1.ai/v1">
+        <option value="https://api.openai.com/v1">
+        <option value="https://api.groq.com/openai/v1">
+        <option value="https://openrouter.ai/api/v1">
+        <option value="https://api.deepseek.com/v1">
+      </datalist>
     </div>
     <div class="field">
-      <label>MODELO</label>
-      <input id="s-model" placeholder="gpt-4o-mini">
+      <label>MODELO (clic para ver sugerencias)</label>
+      <input id="s-model" placeholder="asi1" list="model-list">
+      <datalist id="model-list">
+        <option value="asi1-mini">
+        <option value="asi1">
+        <option value="asi1-ultra">
+        <option value="gpt-4o-mini">
+        <option value="llama-3.1-8b-instant">
+      </datalist>
     </div>
     <div class="row2">
       <div class="field">
