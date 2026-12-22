@@ -264,6 +264,12 @@
         <input id="s-pitch" type="range" min="0.5" max="2" step="0.1" value="1">
       </div>
     </div>
+    <div class="field">
+      <label style="display:flex;align-items:center;gap:8px;cursor:pointer;color:var(--text)">
+        <input type="checkbox" id="s-barge" style="width:auto">
+        BARGE-IN: interrumpir a ASI hablando (úsalo con auriculares)
+      </label>
+    </div>
     <div id="settings-actions">
       <button id="btn-save" class="btn accent">Guardar</button>
       <button id="btn-close" class="btn">Cerrar</button>
@@ -279,7 +285,7 @@
 /* ============ ESTADO GLOBAL ============ */
 var DEFAULTS = {
   apiKey:'', baseUrl:'https://api.openai.com/v1', model:'gpt-4o-mini',
-  lang:'es-ES', voiceURI:'', rate:1, pitch:1
+  lang:'es-ES', voiceURI:'', rate:1, pitch:1, bargeIn:false
 };
 var LS_KEY='asilive_settings_v1';
 var settings = loadSettings();
@@ -384,31 +390,41 @@ function startListening(){
     return;
   }
   try{
-    rec = new SR();
-    rec.lang = settings.lang || 'es-ES';
-    rec.continuous = true;
-    rec.interimResults = true;
-    rec.onresult = onRecResult;
-    rec.onerror = function(ev){
-      if(ev && ev.error==='not-allowed'){
-        elSrNotice.classList.add('show');
-        addMsg('err','Permiso de micrófono denegado. Usa el campo de texto o permite el micrófono.');
-        stopListening();
-      }
-    };
-    rec.onend = function(){
-      // Chrome corta la escucha tras silencios: si seguimos en modo escucha, relanzamos.
-      if(listening && !speaking){
-        try{ rec.start(); }catch(e){}
-      }
-    };
-    rec.start();
+    spawnRec();
     listening = true;
     elBtnMic.classList.add('on');
     if(!speaking) setState('ESCUCHANDO');
   }catch(e){
     addMsg('err','No se pudo iniciar el micrófono: '+e.message);
   }
+}
+function spawnRec(){
+  rec = new SR();
+  rec.lang = settings.lang || 'es-ES';
+  rec.continuous = true;
+  rec.interimResults = true;
+  rec.onresult = onRecResult;
+  rec.onerror = function(ev){
+    if(ev && ev.error==='not-allowed'){
+      elSrNotice.classList.add('show');
+      addMsg('err','Permiso de micrófono denegado. Usa el campo de texto o permite el micrófono.');
+      stopListening();
+    }
+  };
+  rec.onend = function(){
+    // Chrome corta la escucha tras silencios: si seguimos en modo escucha, relanzamos.
+    if(listening && !speaking){
+      try{ rec.start(); }catch(e){}
+    }
+  };
+  rec.start();
+}
+function resumeListening(){
+  if(!listening || !SR || rec) return;
+  setTimeout(function(){
+    if(!listening || speaking || rec) return;
+    try{ spawnRec(); }catch(e){ rec=null; }
+  }, 300);
 }
 function stopListening(){
   listening = false;
@@ -427,6 +443,8 @@ function onRecResult(ev){
     if(r.isFinal) finalTxt += r[0].transcript;
     else interim += r[0].transcript;
   }
+  // Mientras ASI habla, solo atendemos si el barge-in está activado.
+  if(speaking && !settings.bargeIn) return;
   // Barge-in: si ASI habla y el usuario dice algo, cortamos la síntesis.
   if(speaking && (interim.trim().length>=3 || finalTxt.trim().length>=3)){
     var now = Date.now();
@@ -439,6 +457,11 @@ function onRecResult(ev){
     }
   }
   if(speaking) return; // mientras habla ASI ignoramos nuestra propia voz
+  // Enfriamiento tras hablar: ignoramos el eco final del altavoz.
+  if(Date.now() < bargeCooldownUntil){
+    elInterim.textContent = interim ? '' : '';
+    return;
+  }
   elInterim.textContent = interim ? '… '+interim : '';
   if(finalTxt.trim()){
     elInterim.textContent='';
@@ -484,10 +507,19 @@ function speak(text){
     if(v) u.voice = v;
     speaking = true;
     setState('HABLANDO');
+    // Modo semidúplex (por defecto): mientras ASI habla, el micrófono se pausa
+    // para que no se oiga a sí misma por el altavoz.
+    var wasListening = listening;
+    if(wasListening && !settings.bargeIn){
+      if(rec){ try{ rec.onend=null; rec.stop(); }catch(e){} rec=null; }
+    }
     var done = function(){
       if(!speaking) return;
       speaking=false;
       clearTimeout(safetyTimer);
+      // Enfriamiento: el eco del altavoz tarda un instante en morir.
+      bargeCooldownUntil = Date.now() + 800;
+      if(wasListening && !settings.bargeIn) resumeListening();
       setState(listening ? 'ESCUCHANDO' : 'IDLE');
     };
     u.onend = done;
@@ -692,6 +724,7 @@ function openSettings(){
   $('s-voice').value=settings.voiceURI;
   $('s-rate').value=settings.rate;
   $('s-pitch').value=settings.pitch;
+  $('s-barge').checked=!!settings.bargeIn;
   $('v-rate').textContent=settings.rate;
   $('v-pitch').textContent=settings.pitch;
   $('settings-msg').textContent='';
@@ -708,6 +741,7 @@ $('btn-save').addEventListener('click', function(){
   settings.voiceURI = $('s-voice').value;
   settings.rate = parseFloat($('s-rate').value);
   settings.pitch = parseFloat($('s-pitch').value);
+  settings.bargeIn = $('s-barge').checked;
   saveSettingsToLS();
   refreshPill();
   if(rec){ try{ rec.lang=settings.lang; }catch(e){} }
