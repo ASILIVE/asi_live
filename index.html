@@ -110,8 +110,9 @@
   #cam-row{display:flex;gap:10px;align-items:flex-start}
   #cam-video{width:150px;height:112px;object-fit:cover;border-radius:8px;background:#000;border:1px solid var(--line)}
   #cam-side{flex:1;display:flex;flex-direction:column;gap:8px}
-  #cam-q{width:100%;background:var(--panel2);border:1px solid var(--line);color:var(--text);
+  #cam-q,#watch-q{width:100%;background:var(--panel2);border:1px solid var(--line);color:var(--text);
     border-radius:8px;padding:8px;font-size:.8rem;font-family:var(--mono)}
+  #watch-q{font-size:.68rem;color:var(--dim)}
   .btn{
     background:var(--panel2);color:var(--text);border:1px solid var(--line);
     border-radius:8px;padding:8px 12px;cursor:pointer;font-size:.78rem;font-family:var(--mono);
@@ -199,6 +200,11 @@
           <input type="checkbox" id="cam-auto" checked style="width:auto">
           adjuntar lo que veo a cada pregunta (voz o texto)
         </label>
+        <label style="font-family:var(--mono);font-size:.66rem;color:var(--green);display:flex;align-items:center;gap:6px;cursor:pointer">
+          <input type="checkbox" id="cam-watch" style="width:auto">
+          MODO VIGILANCIA (me mira sola cada X segundos — intervalo en Ajustes)
+        </label>
+        <input id="watch-q" value="Vigila lo que estoy haciendo. Responde solo si ves un error, peligro o cambio importante. Si todo está bien y sin cambios, di solo OK.">
         <div id="cam-msg"></div>
       </div>
     </div>
@@ -273,6 +279,16 @@
       </div>
     </div>
     <div class="field">
+      <label>INTERVALO DE VIGILANCIA (con MODO VIGILANCIA activo)</label>
+      <select id="s-watch">
+        <option value="5">5 segundos — máxima atención (gasta más)</option>
+        <option value="10">10 segundos</option>
+        <option value="20">20 segundos — recomendado</option>
+        <option value="30">30 segundos</option>
+        <option value="60">60 segundos — ahorro</option>
+      </select>
+    </div>
+    <div class="field">
       <label style="display:flex;align-items:center;gap:8px;cursor:pointer;color:var(--text)">
         <input type="checkbox" id="s-barge" style="width:auto">
         BARGE-IN: interrumpir a ASI hablando (úsalo con auriculares)
@@ -293,7 +309,7 @@
 /* ============ ESTADO GLOBAL ============ */
 var DEFAULTS = {
   apiKey:'', baseUrl:'https://api.openai.com/v1', model:'gpt-4o-mini',
-  lang:'es-ES', voiceURI:'', rate:1, pitch:1, bargeIn:false, name:'ASI'
+  lang:'es-ES', voiceURI:'', rate:1, pitch:1, bargeIn:false, name:'ASI', watchInterval:20
 };
 var LS_KEY='asilive_settings_v1';
 var settings = loadSettings();
@@ -583,7 +599,8 @@ function friendlyError(status, bodyText){
   }catch(e){}
   return 'Error del servidor ('+status+')'+extra;
 }
-function processTurn(text, imageDataUrl){
+function processTurn(text, imageDataUrl, opts){
+  opts = opts || {};
   text = String(text||'').trim();
   if(!text && !imageDataUrl) return;
   addMsg('user', (imageDataUrl ? '📷 ' : '') + (text || '(imagen)'));
@@ -630,6 +647,7 @@ function processTurn(text, imageDataUrl){
       setPill('err','ERROR');
       addMsg('err', msg);
       setState(listening?'ESCUCHANDO':'IDLE');
+      if(opts.onDone) opts.onDone();
       return;
     }
     var reply='';
@@ -641,16 +659,25 @@ function processTurn(text, imageDataUrl){
       setPill('err','ERROR');
       addMsg('err','Respuesta vacía del modelo.');
       setState(listening?'ESCUCHANDO':'IDLE');
+      if(opts.onDone) opts.onDone();
       return;
     }
     setPill('ok','CONECTADO');
+    // En vigilancia, un "OK" no ensucia el chat ni se habla: solo anotamos la hora.
+    if(opts.watch && reply.trim().replace(/[.!\s]/g,'').toUpperCase()==='OK'){
+      elCamMsg.textContent='✓ Todo OK — '+new Date().toLocaleTimeString();
+      if(opts.onDone) opts.onDone();
+      return;
+    }
     addMsg('asi', reply);
     pushHistory('assistant', reply);
+    if(opts.onDone) opts.onDone();
     speak(reply);
   }).catch(function(err){
     setPill('err','ERROR');
     addMsg('err','Sin conexión con el servidor. Revisa tu red o la base URL.');
     setState(listening?'ESCUCHANDO':'IDLE');
+    if(opts.onDone) opts.onDone();
   });
 }
 
@@ -674,18 +701,23 @@ function camOpen(){
 }
 function camClose(){
   elCamZone.classList.remove('open');
+  $('cam-watch').checked=false;
+  watchStop();
   if(camStream){
     try{ camStream.getTracks().forEach(function(t){t.stop();}); }catch(e){}
     camStream=null;
     elCamVideo.srcObject=null;
   }
 }
-function captureFrame(){
+function captureFrame(maxDim, quality){
+  var w=elCamVideo.videoWidth||640;
+  var h=elCamVideo.videoHeight||480;
+  var scale = maxDim ? Math.min(1, maxDim/Math.max(w,h)) : 1;
   var c=document.createElement('canvas');
-  c.width=elCamVideo.videoWidth||640;
-  c.height=elCamVideo.videoHeight||480;
+  c.width=Math.round(w*scale);
+  c.height=Math.round(h*scale);
   c.getContext('2d').drawImage(elCamVideo,0,0,c.width,c.height);
-  return c.toDataURL('image/jpeg',0.85);
+  return c.toDataURL('image/jpeg', quality||0.85);
 }
 function lookAtThis(){
   if(!camStream || !elCamVideo.videoWidth){
@@ -694,7 +726,7 @@ function lookAtThis(){
   }
   var q = elCamQ.value.trim() || '¿Qué ves en esta imagen?';
   var dataUrl;
-  try{ dataUrl = captureFrame(); }
+  try{ dataUrl = captureFrame(0, 0.85); }
   catch(e){ elCamMsg.textContent='Error capturando el frame.'; return; }
   elCamMsg.textContent='';
   processTurn(q, dataUrl);
@@ -706,8 +738,42 @@ function currentFrame(){
   var auto = $('cam-auto');
   if(auto && !auto.checked) return null;
   if(!camStream || !elCamVideo.videoWidth) return null;
-  try{ return captureFrame(); }catch(e){ return null; }
+  try{ return captureFrame(640, 0.8); }catch(e){ return null; }
 }
+
+/* ============ MODO VIGILANCIA ============ */
+var WATCH_DEFAULT = 'Vigila lo que estoy haciendo. Responde solo si ves un error, peligro o cambio importante. Si todo está bien y sin cambios, di solo OK.';
+var watchTimer = null;
+var watchBusy = false;
+
+function watchStart(){
+  watchStop();
+  if(!settings.apiKey){
+    elCamMsg.textContent='Vigilancia necesita API key (Ajustes).';
+    $('cam-watch').checked=false;
+    return;
+  }
+  var secs = Number(settings.watchInterval)||20;
+  watchTimer = setInterval(watchTick, secs*1000);
+  elCamMsg.textContent='👁 Vigilancia activa cada '+secs+' s.';
+  watchTick(); // primera comprobación inmediata
+}
+function watchStop(){
+  if(watchTimer){ clearInterval(watchTimer); watchTimer=null; }
+  watchBusy=false;
+}
+function watchTick(){
+  if(!watchTimer || watchBusy || speaking) return;
+  if(!camStream || !elCamVideo.videoWidth) return;
+  var q = $('watch-q').value.trim() || WATCH_DEFAULT;
+  var f;
+  try{ f = captureFrame(512, 0.7); }catch(e){ return; }
+  watchBusy = true;
+  processTurn(q, f, {watch:true, onDone:function(){ watchBusy=false; }});
+}
+$('cam-watch').addEventListener('change', function(){
+  if(this.checked) watchStart(); else { watchStop(); elCamMsg.textContent='Vigilancia desactivada.'; }
+});
 
 /* ============ UI / EVENTOS ============ */
 $('btn-mic').addEventListener('click', toggleListening);
@@ -756,6 +822,7 @@ function openSettings(){
   $('s-name').value=settings.name||'ASI';
   $('s-lang').value=settings.lang;
   $('s-voice').value=settings.voiceURI;
+  $('s-watch').value=String(settings.watchInterval||20);
   $('s-rate').value=settings.rate;
   $('s-pitch').value=settings.pitch;
   $('s-barge').checked=!!settings.bargeIn;
@@ -777,8 +844,10 @@ $('btn-save').addEventListener('click', function(){
   settings.rate = parseFloat($('s-rate').value);
   settings.pitch = parseFloat($('s-pitch').value);
   settings.bargeIn = $('s-barge').checked;
+  settings.watchInterval = parseInt($('s-watch').value,10) || 20;
   saveSettingsToLS();
   refreshPill();
+  if(watchTimer) watchStart(); // aplicar nuevo intervalo en caliente
   if(rec){ try{ rec.lang=settings.lang; }catch(e){} }
   $('settings-msg').textContent='✓ Guardado en este navegador';
   setTimeout(function(){ $('settings').classList.remove('open'); }, 700);
@@ -793,8 +862,12 @@ addMsg('asi','Hola, soy '+assistantName()+'_LIVE. Pulsa el micrófono (o la barr
 window.__ASILIVE = {
   processText: function(t){ processTurn(t, null); },
   processImage: function(q, d){ processTurn(q, d); },
+  processWatch: function(q, d){ processTurn(q, d, {watch:true, onDone:function(){ watchBusy=false; }}); },
   currentFrame: currentFrame,
   assistantName: assistantName,
+  isWatching: function(){ return !!watchTimer; },
+  watchTickNow: watchTick,
+  watchBusy: function(){ return watchBusy; },
   getState: function(){ return elState.textContent; },
   getSettings: function(){ return Object.assign({}, settings); },
   isListening: function(){ return listening; },
