@@ -195,6 +195,10 @@
       <div id="cam-side">
         <input id="cam-q" value="¿Qué ves en esta imagen?">
         <button id="btn-look" class="btn accent">VER ESTO</button>
+        <label style="font-family:var(--mono);font-size:.66rem;color:var(--dim);display:flex;align-items:center;gap:6px;cursor:pointer">
+          <input type="checkbox" id="cam-auto" checked style="width:auto">
+          adjuntar lo que veo a cada pregunta (voz o texto)
+        </label>
         <div id="cam-msg"></div>
       </div>
     </div>
@@ -237,6 +241,10 @@
         <option value="gpt-4o-mini">
         <option value="llama-3.1-8b-instant">
       </datalist>
+    </div>
+    <div class="field">
+      <label>NOMBRE DEL ASISTENTE (así te responderá y se pronunciará)</label>
+      <input id="s-name" placeholder="ASI">
     </div>
     <div class="row2">
       <div class="field">
@@ -285,7 +293,7 @@
 /* ============ ESTADO GLOBAL ============ */
 var DEFAULTS = {
   apiKey:'', baseUrl:'https://api.openai.com/v1', model:'gpt-4o-mini',
-  lang:'es-ES', voiceURI:'', rate:1, pitch:1, bargeIn:false
+  lang:'es-ES', voiceURI:'', rate:1, pitch:1, bargeIn:false, name:'ASI'
 };
 var LS_KEY='asilive_settings_v1';
 var settings = loadSettings();
@@ -295,11 +303,20 @@ var listening = false;
 var speaking = false;
 var bargeCooldownUntil = 0;  // evita bucle de auto-escucha tras barge-in
 
-var SYSTEM_PROMPT =
-  'Eres ASI, un asistente en español, directo, cálido y con algo de humor. ' +
-  'Tus respuestas se leen EN VOZ ALTA, así que deben ser conversacionales y breves: ' +
-  'máximo 2-3 frases, salvo que el usuario pida explícitamente más detalle. ' +
-  'No uses markdown, listas ni emojis: es texto para ser hablado.';
+function assistantName(){
+  var n = String(settings.name||'').trim();
+  return n || 'ASI';
+}
+function systemPrompt(){
+  var nm = assistantName();
+  return 'Eres '+nm+', un asistente en español, directo, cálido y con algo de humor. ' +
+    'Tus respuestas se leen EN VOZ ALTA, así que deben ser conversacionales y breves: ' +
+    'máximo 2-3 frases, salvo que el usuario pida explícitamente más detalle. ' +
+    'No uses markdown, listas ni emojis: es texto para ser hablado. ' +
+    'Cuando te envíen una imagen, describe con precisión lo que ves y guía al usuario ' +
+    'paso a paso (por ejemplo en montajes de electrónica), avisando si algo está mal colocado. ' +
+    'Tu nombre se pronuncia como se escribe en minúsculas.';
+}
 
 var COURTESY = [
   'Todavía no tengo cerebro conectado. Añade tu API key en Ajustes y estaré lista.',
@@ -372,8 +389,7 @@ function cleanForSpeech(t){
     .replace(/[#*_>|~]/g,' ')
     .replace(/\s+/g,' ')
     .trim();
-}
-function apiBase(){
+}function apiBase(){
   var b=(settings.baseUrl||DEFAULTS.baseUrl).replace(/\/+$/,'');
   return b;
 }
@@ -466,7 +482,7 @@ function onRecResult(ev){
   if(finalTxt.trim()){
     elInterim.textContent='';
     var text = finalTxt.trim();
-    processTurn(text, null);
+    processTurn(text, currentFrame());
   }
 }
 
@@ -495,6 +511,13 @@ if(window.speechSynthesis){
 function speak(text){
   var safetyTimer = null;
   var clean = cleanForSpeech(text);
+  // Pronunciación del nombre: si va en mayúsculas (ASI), el TTS lo deletrea.
+  // Lo pasamos a minúsculas para que se lea natural ("asi" = "así").
+  var nm = assistantName();
+  if(nm.length > 1 && nm === nm.toUpperCase()){
+    var escName = nm.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+    clean = clean.replace(new RegExp('\\b'+escName+'\\b','gi'), nm.toLowerCase());
+  }
   if(!clean){ setState('IDLE'); return; }
   if(!window.speechSynthesis){ setState('IDLE'); return; }
   try{
@@ -537,7 +560,7 @@ function speak(text){
 
 /* ============ CEREBRO (API) ============ */
 function buildMessages(userContent){
-  var msgs=[{role:'system', content:SYSTEM_PROMPT}];
+  var msgs=[{role:'system', content:systemPrompt()}];
   history.forEach(function(m){ msgs.push({role:m.role, content:m.content}); });
   msgs.push({role:'user', content:userContent});
   return msgs;
@@ -563,7 +586,7 @@ function friendlyError(status, bodyText){
 function processTurn(text, imageDataUrl){
   text = String(text||'').trim();
   if(!text && !imageDataUrl) return;
-  addMsg('user', text || '(imagen)');
+  addMsg('user', (imageDataUrl ? '📷 ' : '') + (text || '(imagen)'));
   pushHistory('user', text || '¿Qué ves en esta imagen?');
   setState('PENSANDO');
 
@@ -635,6 +658,7 @@ function processTurn(text, imageDataUrl){
 var camStream = null;
 function camOpen(){
   elCamZone.classList.add('open');
+  elCamMsg.textContent = camStream ? '' : 'Apunta la cámara y pregúntame por voz: veré lo que ves.';
   if(camStream) return;
   if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
     elCamMsg.textContent='Este navegador no soporta cámara.';
@@ -643,7 +667,7 @@ function camOpen(){
   navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}}).then(function(s){
     camStream=s;
     elCamVideo.srcObject=s;
-    elCamMsg.textContent='';
+    elCamMsg.textContent='✓ Cámara lista: pregúntame por voz qué ves.';
   }).catch(function(e){
     elCamMsg.textContent='No se pudo abrir la cámara: '+(e && e.name==='NotAllowedError' ? 'permiso denegado' : e.message);
   });
@@ -676,6 +700,15 @@ function lookAtThis(){
   processTurn(q, dataUrl);
 }
 
+/* Frame actual de la cámara, si procede (modo ojos por voz) */
+function currentFrame(){
+  if(!elCamZone.classList.contains('open')) return null;
+  var auto = $('cam-auto');
+  if(auto && !auto.checked) return null;
+  if(!camStream || !elCamVideo.videoWidth) return null;
+  try{ return captureFrame(); }catch(e){ return null; }
+}
+
 /* ============ UI / EVENTOS ============ */
 $('btn-mic').addEventListener('click', toggleListening);
 $('btn-send').addEventListener('click', sendText);
@@ -686,7 +719,7 @@ function sendText(){
   var t=elText.value.trim();
   if(!t) return;
   elText.value='';
-  processTurn(t, null);
+  processTurn(t, currentFrame());
 }
 document.addEventListener('keydown', function(ev){
   if(ev.code==='Space' && !ev.repeat){
@@ -720,6 +753,7 @@ function openSettings(){
   $('s-key').value=settings.apiKey;
   $('s-base').value=settings.baseUrl;
   $('s-model').value=settings.model;
+  $('s-name').value=settings.name||'ASI';
   $('s-lang').value=settings.lang;
   $('s-voice').value=settings.voiceURI;
   $('s-rate').value=settings.rate;
@@ -737,6 +771,7 @@ $('btn-save').addEventListener('click', function(){
   settings.apiKey = $('s-key').value.trim();
   settings.baseUrl = $('s-base').value.trim() || DEFAULTS.baseUrl;
   settings.model = $('s-model').value.trim() || DEFAULTS.model;
+  settings.name = $('s-name').value.trim() || 'ASI';
   settings.lang = $('s-lang').value;
   settings.voiceURI = $('s-voice').value;
   settings.rate = parseFloat($('s-rate').value);
@@ -752,12 +787,14 @@ $('btn-save').addEventListener('click', function(){
 /* ============ ARRANQUE ============ */
 refreshPill();
 setState('IDLE');
-addMsg('asi','Hola, soy ASI_LIVE 1.0. Pulsa el micrófono (o la barra espaciadora) y háblame. Sin API key también contesto, pero con poca chispa.');
+addMsg('asi','Hola, soy '+assistantName()+'_LIVE. Pulsa el micrófono (o la barra espaciadora) y háblame. Si abres la cámara, pregúntame por voz qué veo y te guío con lo que mires.');
 
 /* Gancho de pruebas (no interfiere en uso normal) */
 window.__ASILIVE = {
   processText: function(t){ processTurn(t, null); },
   processImage: function(q, d){ processTurn(q, d); },
+  currentFrame: currentFrame,
+  assistantName: assistantName,
   getState: function(){ return elState.textContent; },
   getSettings: function(){ return Object.assign({}, settings); },
   isListening: function(){ return listening; },
